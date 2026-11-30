@@ -36,7 +36,7 @@ for (const method of ['GET', 'HEAD']) {
   assert.equal(catalog.response.headers.get('link'), '</.well-known/api-catalog>; rel="api-catalog"')
   if (method === 'GET') {
     const [entry] = JSON.parse(catalog.body).linkset
-    assert.equal(entry.anchor, `${production}/api/kb-search`)
+    assert.equal(entry.anchor, `${production}/api/v1/kb-search`)
     assert.equal(entry['service-desc'][0].href, `${production}/openapi.json`)
   }
   checked += 2
@@ -49,10 +49,11 @@ for (const pathname of ['/zh/openapi.json', '/zh/.well-known/api-catalog']) {
 // searchKnowledgeBase returns what the description promises.
 const allowed = new Set(Object.keys(articleSchema.properties))
 for (const locale of ['en', 'zh', 'es']) {
-  const { response, body } = await request(`/api/kb-search?q=ckb&locale=${locale}`)
+  const { response, body } = await request(`/api/v1/kb-search?q=ckb&locale=${locale}`)
   assert.equal(response.status, 200)
   assert.match(response.headers.get('content-type') ?? '', /^application\/json/)
   assert.equal(response.headers.get('cache-control'), 'public, max-age=60')
+  assert.equal(response.headers.get('api-version'), '1')
   const results = JSON.parse(body)
   assert.ok(Array.isArray(results) && results.length > 0 && results.length <= 5, `${locale}: one to five results`)
   assert.ok(Number(response.headers.get('x-total-count')) >= results.length)
@@ -73,14 +74,14 @@ for (const locale of ['en', 'zh', 'es']) {
   assert.ok(article.body.includes(`Source: ${production}${results[0].canonicalPath}`))
   checked += 2
 }
-const empty = await request('/api/kb-search?q=')
+const empty = await request('/api/v1/kb-search?q=')
 assert.deepEqual([empty.response.status, empty.body, empty.response.headers.get('x-total-count')], [200, '[]', '0'])
-const other = await request('/api/kb-search?q=ckb&locale=fr')
+const other = await request('/api/v1/kb-search?q=ckb&locale=fr')
 assert.deepEqual([other.response.status, other.body], [200, '[]'], 'A language without articles is an empty list')
 checked += 2
 
 // Documented Markdown redirects and the Markdown 404.
-const english = JSON.parse((await request('/api/kb-search?q=ckb')).body)
+const english = JSON.parse((await request('/api/v1/kb-search?q=ckb')).body)
 const untranslated = english.find(article => !article.availableLanguages.includes('es'))
 if (untranslated) {
   const redirect = await request(`/es/knowledge-base/${untranslated.id}`, { accept: 'text/markdown' })
@@ -93,19 +94,43 @@ assert.equal(missing.response.status, 404)
 assert.equal(missing.response.headers.get('content-type'), 'text/markdown; charset=utf-8')
 checked++
 
-// Other methods and unknown API paths keep their existing responses.
-for (const method of ['POST', 'PUT', 'DELETE']) {
-  const result = await request('/api/kb-search?q=ckb', { method })
-  assert.equal(result.response.status, 405, `${method} /api/kb-search`)
-  assert.equal(result.body, '', `${method} /api/kb-search: no body`)
+// API errors are RFC 9457 problem details, matching the documented Problem schema.
+const problemSchema = spec.components.schemas.Problem
+function assertProblem({ response, body }, status, code, label) {
+  assert.equal(response.status, status, label)
+  assert.equal(response.headers.get('content-type'), 'application/problem+json; charset=utf-8', label)
+  assert.equal(response.headers.get('api-version'), '1', label)
+  const problem = JSON.parse(body)
+  assert.deepEqual(Object.keys(problem).sort(), [...problemSchema.required].sort(), label)
+  assert.deepEqual([problem.type, problem.status, problem.code], ['about:blank', status, code], label)
+}
+for (const pathname of ['/api/v1/kb-search?q=ckb', '/api/kb-search?q=ckb']) {
+  for (const method of ['POST', 'PUT', 'DELETE']) {
+    const result = await request(pathname, { method })
+    assertProblem(result, 405, 'method_not_allowed', `${method} ${pathname}`)
+    assert.equal(result.response.headers.get('allow'), 'GET')
+    checked++
+  }
+}
+for (const pathname of ['/api/v1/kb/release', '/api/kb/release']) {
+  const result = await request(pathname, { method: 'DELETE' })
+  assertProblem(result, 405, 'method_not_allowed', `DELETE ${pathname}`)
+  assert.equal(result.response.headers.get('allow'), 'GET, HEAD')
   checked++
 }
-const unknownApi = await request('/api/agent-api-check-not-present')
-assert.equal(unknownApi.response.status, 404)
+for (const pathname of ['/api/agent-api-check-not-present', '/api/v2/kb-search']) {
+  assertProblem(await request(pathname), 404, 'not_found', pathname)
+  checked++
+}
+
+// The unversioned search path stays an alias of version 1.
+const alias = await request('/api/kb-search?q=ckb')
+assert.equal(alias.response.status, 200)
+assert.deepEqual(JSON.parse(alias.body), english)
 checked++
 
 // Existing API routes and pages keep their behavior.
-const release = await request('/api/kb/release')
+const release = await request('/api/v1/kb/release')
 assert.equal(release.response.status, 200)
 assert.equal(JSON.parse(release.body).schemaVersion, 1)
 const page = await request('/knowledge-base/agent_api_check_not_present', { accept: 'text/html' })
