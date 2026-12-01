@@ -113,6 +113,21 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The search catalog could not be read. The body is an `unavailable` problem; try again later.",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/APIVersion"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       }

@@ -91,6 +91,7 @@ test('the search operation matches the handler: parameters, limits, result field
   // The handler answers other methods with a 405 problem and an Allow header.
   assert.ok(handler.includes("methodNotAllowed(['GET']), ['GET']"))
   assert.ok(search.responses['405'].headers.Allow)
+  assert.deepEqual(Object.keys(search.responses), ['200', '405', '503'])
   assert.deepEqual(Object.keys(spec.components.schemas).sort(), ['ArticleSummary', 'KBRelease', 'Problem'])
 
   // The result is the public catalog projection without the search corpus.

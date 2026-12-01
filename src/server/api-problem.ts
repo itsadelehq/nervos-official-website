@@ -54,6 +54,15 @@ export const unavailable: Problem = {
   hint: 'Try again later. Knowledge Base search and articles are not affected.',
 }
 
+export const searchUnavailable: Problem = {
+  type: 'about:blank',
+  title: 'Service Unavailable',
+  status: 503,
+  code: 'unavailable',
+  detail: 'Knowledge Base search is temporarily unavailable.',
+  hint: 'Try the search again later. See https://www.nervos.org/knowledge-base for other ways to browse articles.',
+}
+
 /** Writes a Problem Details response. HEAD requests get the status and headers only. */
 export function sendProblem(
   response: ProblemResponse,

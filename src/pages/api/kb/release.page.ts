@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { API_VERSION, methodNotAllowed, sendProblem, unavailable } from '../../../server/api-problem'
 
+export const config = { api: { bodyParser: false } }
+
 type KBRelease = {
   schemaVersion: 1
   websiteSHA: string

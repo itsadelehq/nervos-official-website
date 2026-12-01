@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import fs from 'node:fs'
+import { createServer } from 'node:http'
+import path from 'node:path'
 import test from 'node:test'
 import vm from 'node:vm'
+import { apiResolver } from 'next/dist/server/api-utils/node/api-resolver.js'
 import ts from 'typescript'
 
 const read = relative => fs.readFileSync(new URL(relative, import.meta.url), 'utf8')
@@ -89,6 +93,22 @@ test('search answers other methods with a JSON 405 and an Allow header instead o
   }
 })
 
+test('search corpus and search-processing failures return a generic Problem without exposing private errors', () => {
+  for (const failure of ['corpus', 'search']) {
+    const fail = () => {
+      throw new Error('Private error in /internal/articles with token=do-not-expose')
+    }
+    const { default: search } = evaluate('../pages/api/kb-search.page.ts', {
+      '../../server/kb-content': { getKBCatalog: failure === 'corpus' ? fail : () => ({ articles: [] }) },
+      '../../components/KnowledgeHub/content': { searchArticles: failure === 'search' ? fail : () => [] },
+      '../../server/api-problem': problems,
+    })
+    const body = assertProblem(call(search, 'GET'), 503, 'unavailable')
+    assert.equal(body.detail, 'Knowledge Base search is temporarily unavailable.')
+    assert.doesNotMatch(JSON.stringify(body), /internal|token=|do-not-expose|provenance/)
+  }
+})
+
 test('unknown API paths answer every method with a JSON 404', () => {
   const { default: fallback } = evaluate('../pages/api/[...path].page.ts', { '../../server/api-problem': problems })
   for (const method of ['GET', 'POST', 'DELETE']) {
@@ -102,9 +122,74 @@ test('the v1 paths serve the same handlers as the original paths', () => {
   assert.match(read('../pages/api/v1/kb/release.page.ts'), /export \{ default \} from '\.\.\/\.\.\/kb\/release\.page'/)
 })
 
+test('actual Next API resolution keeps malformed JSON in the Problem contract on every read-only entry point', async () => {
+  const search = evaluate('../pages/api/kb-search.page.ts', {
+    '../../server/kb-content': { getKBCatalog: () => assert.fail('must not search') },
+    '../../components/KnowledgeHub/content': { searchArticles: () => assert.fail('must not search') },
+    '../../server/api-problem': problems,
+  })
+  const release = evaluate('../pages/api/kb/release.page.ts', {
+    'node:path': { default: path },
+    'node:fs/promises': { readFile: () => assert.fail('must not read the release') },
+    '../../../server/api-problem': problems,
+  })
+  const fallback = evaluate('../pages/api/[...path].page.ts', { '../../server/api-problem': problems })
+  const routes = new Map([
+    ['/api/kb-search', { module: search, status: 405, code: 'method_not_allowed', allow: 'GET' }],
+    [
+      '/api/v1/kb-search',
+      {
+        module: evaluate('../pages/api/v1/kb-search.page.ts', { '../kb-search.page': search }),
+        status: 405,
+        code: 'method_not_allowed',
+        allow: 'GET',
+      },
+    ],
+    ['/api/kb/release', { module: release, status: 405, code: 'method_not_allowed', allow: 'GET, HEAD' }],
+    [
+      '/api/v1/kb/release',
+      {
+        module: evaluate('../pages/api/v1/kb/release.page.ts', { '../../kb/release.page': release }),
+        status: 405,
+        code: 'method_not_allowed',
+        allow: 'GET, HEAD',
+      },
+    ],
+    ['/api/test-missing', { module: fallback, status: 404, code: 'not_found', allow: null }],
+  ])
+  const server = createServer((request, response) => {
+    const route = routes.get(request.url)
+    void apiResolver(request, response, { q: 'ckb' }, route.module, {}, false, false, request.url)
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  try {
+    for (const [pathname, expected] of routes) {
+      const response = await fetch(`http://127.0.0.1:${address.port}${pathname}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{',
+        signal: AbortSignal.timeout(5000),
+      })
+      assert.equal(response.status, expected.status, pathname)
+      assert.equal(response.headers.get('content-type'), 'application/problem+json; charset=utf-8', pathname)
+      assert.equal(response.headers.get('api-version'), '1', pathname)
+      assert.equal(response.headers.get('cache-control'), 'no-store', pathname)
+      assert.equal(response.headers.get('allow'), expected.allow, pathname)
+      const body = await response.json()
+      assert.deepEqual([body.status, body.code], [expected.status, expected.code], pathname)
+    }
+  } finally {
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
 test('the Problem schema in openapi.json matches the objects the API sends', () => {
   const schema = spec.components.schemas.Problem
-  const sent = [problems.notFound, problems.unavailable, problems.methodNotAllowed(['GET'])]
+  const sent = [problems.notFound, problems.unavailable, problems.searchUnavailable, problems.methodNotAllowed(['GET'])]
   for (const problem of sent) {
     assert.deepEqual(Object.keys(problem).sort(), Object.keys(schema.properties).sort())
     for (const key of schema.required) assert.ok(Object.hasOwn(problem, key), key)
